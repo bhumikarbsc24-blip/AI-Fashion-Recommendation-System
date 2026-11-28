@@ -1,11 +1,10 @@
-
 import streamlit as st
 import tensorflow as tf
 import numpy as np
 import pandas as pd
 import cv2
 import pickle
-from PIL import Image
+from PIL import Image, ImageOps
 
 # --------------------------------
 # PAGE CONFIGURATION
@@ -41,13 +40,29 @@ def load_files():
 try:
     fashion_model, label_encoder, recommendation_data = load_files()
 
-    st.sidebar.write("MODEL VERIFICATION")
-    st.sidebar.write("CNN Output Classes:", fashion_model.output_shape[-1])
-    st.sidebar.write("Encoder Categories:", len(label_encoder.classes_))
+    # Verify model and encoder
+    if fashion_model.output_shape[-1] != len(label_encoder.classes_):
+        st.error("Model output classes do not match the label encoder.")
+        st.stop()
+
+    st.sidebar.title("Model Verification")
+    st.sidebar.write(
+        "CNN Output Classes:",
+        fashion_model.output_shape[-1]
+    )
+    st.sidebar.write(
+        "Encoder Categories:",
+        len(label_encoder.classes_)
+    )
+    st.sidebar.write(
+        "Recommendation Products:",
+        len(recommendation_data)
+    )
 
 except Exception as e:
     st.error(f"Error loading project files: {e}")
     st.stop()
+
 
 # --------------------------------
 # COLOUR DETECTION
@@ -127,37 +142,61 @@ def detect_clothing_color(image):
 
 def predict_clothing(image):
 
+    # Resize image to model input size
     resized_image = image.resize((96, 96))
 
+    # Convert image into NumPy array
     image_array = np.array(
         resized_image
-    ).astype("float32") / 255.0
+    ).astype("float32")
 
+    # Normalize pixel values
+    image_array = image_array / 255.0
+
+    # Add batch dimension
     image_array = np.expand_dims(
         image_array,
         axis=0
     )
 
+    # Get model predictions
     predictions = fashion_model.predict(
         image_array,
         verbose=0
-    )
+    )[0]
 
-    predicted_index = np.argmax(
-        predictions[0]
-    )
+    # Find top 5 predictions
+    top_indices = np.argsort(
+        predictions
+    )[-5:][::-1]
+
+    top_predictions = []
+
+    for index in top_indices:
+
+        top_predictions.append({
+            "Category": label_encoder.classes_[index],
+            "Confidence": round(
+                float(predictions[index] * 100),
+                2
+            )
+        })
+
+    # Best prediction
+    predicted_index = top_indices[0]
 
     category = label_encoder.inverse_transform(
         [predicted_index]
     )[0]
 
     confidence = float(
-        np.max(predictions[0]) * 100
+        predictions[predicted_index] * 100
     )
 
+    # Detect clothing colour
     color = detect_clothing_color(image)
 
-    return category, color, confidence
+    return category, color, confidence, top_predictions
 
 
 # --------------------------------
@@ -262,37 +301,40 @@ def recommend_fashion(
         []
     )
 
-    # Filter by selected categories
+    # Filter selected categories
     recommendations = recommendation_data[
         recommendation_data["articleType"].isin(
             selected_categories
         )
     ].copy()
 
-    # Prefer matching colours
+    # Prefer complementary colours
     color_matched = recommendations[
-        recommendations["baseColour"].isin(
-            matching_colors
-        )
+        recommendations["baseColour"]
+        .fillna("")
+        .str.strip()
+        .str.title()
+        .isin(matching_colors)
     ].copy()
 
+    # If no complementary colours are found,
+    # use all products from selected categories
     if not color_matched.empty:
         recommendations = color_matched
 
-    # Remove duplicates
+    # Remove duplicate products
     recommendations = recommendations.drop_duplicates(
         subset=["productDisplayName"]
     )
 
-    # Randomise recommendations
+    # Randomly select products
     if not recommendations.empty:
 
         recommendations = recommendations.sample(
             n=min(
                 number_of_recommendations,
                 len(recommendations)
-            ),
-            random_state=None
+            )
         )
 
     return recommendations
@@ -311,6 +353,7 @@ st.write(
 
 st.divider()
 
+
 # --------------------------------
 # IMAGE UPLOAD
 # --------------------------------
@@ -322,9 +365,20 @@ uploaded_file = st.file_uploader(
     type=["jpg", "jpeg", "png"]
 )
 
+
 if uploaded_file is not None:
 
-    image = Image.open(uploaded_file).convert("RGB")
+    try:
+
+        image = Image.open(uploaded_file)
+
+        # Correct image orientation
+        image = ImageOps.exif_transpose(image).convert("RGB")
+
+    except Exception as e:
+
+        st.error(f"Unable to read the uploaded image: {e}")
+        st.stop()
 
     st.image(
         image,
@@ -332,11 +386,22 @@ if uploaded_file is not None:
         width=350
     )
 
+    # --------------------------------
+    # AI ANALYSIS
+    # --------------------------------
+
     with st.spinner("Analysing your outfit..."):
 
-        category, color, confidence = predict_clothing(
-            image
-        )
+        try:
+
+            category, color, confidence, top_predictions = predict_clothing(
+                image
+            )
+
+        except Exception as e:
+
+            st.error(f"Prediction failed: {e}")
+            st.stop()
 
     st.success("Outfit analysis completed!")
 
@@ -366,13 +431,35 @@ if uploaded_file is not None:
             f"{confidence:.2f}%"
         )
 
+    # --------------------------------
+    # TOP 5 PREDICTIONS
+    # --------------------------------
+
+    with st.expander("View Top 5 AI Predictions"):
+
+        st.write(
+            "These are the five categories the CNN considers most likely."
+        )
+
+        prediction_table = pd.DataFrame(
+            top_predictions
+        )
+
+        st.dataframe(
+            prediction_table,
+            hide_index=True,
+            use_container_width=True
+        )
+
     st.divider()
 
     # --------------------------------
     # CATEGORY SELECTION
     # --------------------------------
 
-    st.subheader("✨ What Would You Like Recommendations For?")
+    st.subheader(
+        "✨ What Would You Like Recommendations For?"
+    )
 
     st.write(
         "Select one or more categories to find products "
@@ -382,6 +469,10 @@ if uploaded_file is not None:
     selected_categories = []
 
     category_columns = st.columns(3)
+
+    available_dataset_categories = set(
+        recommendation_data["articleType"].dropna().unique()
+    )
 
     for index, (group, categories) in enumerate(
         recommendation_categories.items()
@@ -393,7 +484,7 @@ if uploaded_file is not None:
 
             available_categories = [
                 item for item in categories
-                if item in recommendation_data["articleType"].unique()
+                if item in available_dataset_categories
             ]
 
             selected = st.multiselect(
@@ -485,6 +576,7 @@ if uploaded_file is not None:
                 st.info(
                     "No products were found in your selected categories."
                 )
+
 
 # --------------------------------
 # FOOTER
