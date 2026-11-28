@@ -41,10 +41,13 @@ def load_files():
 try:
     fashion_model, label_encoder, recommendation_data = load_files()
 
+    st.sidebar.write("MODEL VERIFICATION")
+    st.sidebar.write("CNN Output Classes:", fashion_model.output_shape[-1])
+    st.sidebar.write("Encoder Categories:", len(label_encoder.classes_))
+
 except Exception as e:
     st.error(f"Error loading project files: {e}")
     st.stop()
-
 
 # --------------------------------
 # COLOUR DETECTION
